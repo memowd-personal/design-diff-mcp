@@ -1,0 +1,4 @@
+test/
+*.mcpb
+scripts/
+docs/

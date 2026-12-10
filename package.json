@@ -1,0 +1,25 @@
+{
+  "name": "design-diff-mcp",
+  "version": "0.1.0",
+  "description": "MCP local que compara cada export de Claude Design contra su última versión enviada",
+  "main": "src/server.js",
+  "scripts": {
+    "test": "node --test",
+    "start": "node src/server.js",
+    "pack": "npm prune --omit=dev && npx -y @anthropic-ai/mcpb pack && npm install",
+    "check": "node scripts/check.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "pixelmatch": "^8.0.0",
+    "pngjs": "^7.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@anthropic-ai/mcpb": "^2.1.2"
+  }
+}

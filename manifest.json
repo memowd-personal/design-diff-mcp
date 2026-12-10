@@ -1,0 +1,22 @@
+{
+  "manifest_version": "0.3",
+  "name": "design-diff-mcp",
+  "display_name": "Design Diff: versiones de Claude Design",
+  "version": "0.1.0",
+  "description": "Compara cada export de Claude Design contra su última versión enviada y resalta las zonas cambiadas.",
+  "author": { "name": "memowd-personal" },
+  "server": {
+    "type": "node",
+    "entry_point": "src/server.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/src/server.js"]
+    }
+  },
+  "tools": [
+    {
+      "name": "preview_version",
+      "description": "Compara el último export PNG de una pantalla contra su última versión enviada y muestra las zonas cambiadas."
+    }
+  ]
+}
