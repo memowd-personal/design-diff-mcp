@@ -8,18 +8,23 @@ Claude Design guarda solo y no tiene historial de versiones. Si desarrollo traba
 
 La idea es **congelar al enviar**: cada versión que el diseñador manda a revisión se exporta, se compara contra la anterior y queda inmutable (con su hash) en el ticket. Lo aprobado es exactamente lo que se implementa.
 
-## Tool
+## Tools
 
-`preview_version(pantalla)` compara `inbox/<pantalla>.png` contra la versión más alta de `versiones/`. Responde "sin cambios", o el porcentaje cambiado más la imagen con las zonas en rojo. Si los tamaños no coinciden, avisa y compara el área común. El nombre de pantalla se valida (`^[\w-]+$`) para que el modelo no pueda salir de la carpeta.
+El diseñador exporta el PNG desde Claude Design y le habla a Claude. No renombra ni mueve archivos.
+
+1. **"Revisá el login"** → `preview_version(pantalla)` toma el export más reciente de esa pantalla en Descargas (`login@1x.png`, `login@2x-3.png`, `login@1x_1.png`…) y lo compara contra la última versión congelada. Responde "sin cambios", o el porcentaje cambiado más la imagen con las zonas en rojo, y el hash del export. Avisa si el export tiene más de una hora o si los tamaños no coinciden.
+2. **"Mandalo, pedí X"** → `freeze_version(pantalla, hash, nota)` congela ese mismo export como la versión siguiente, con la nota del pedido. Exige el hash de la revisión: si el archivo cambió desde entonces, no congela. Nunca sobrescribe una versión y rechaza un export idéntico al anterior.
+
+El nombre de pantalla se valida (`^[\w-]+$`) para que el modelo no pueda salir de la carpeta.
 
 ```
 ~/DesignDiff/
-├── inbox/       export nuevo, con el nombre de la pantalla: login.png
-├── versiones/   versiones enviadas: login-v1.png, login-v2.png…
+├── inbox/       opcional: un export puesto a mano (login.png) gana sobre Descargas
+├── versiones/   login-v1.png, login-v2.png… y registro.jsonl (hash, nota, origen, fecha)
 └── diffs/       imágenes de diff que genera la tool
 ```
 
-La carpeta raíz se puede cambiar con `DESIGN_DIFF_DIR`.
+La carpeta raíz se puede cambiar con `DESIGN_DIFF_DIR` y la de descargas con `DESIGN_DIFF_DOWNLOADS`.
 
 Comparación con [pixelmatch](https://github.com/mapbox/pixelmatch) y pngjs, hash con `node:crypto`: JavaScript puro, sin dependencias nativas, corre con el Node que trae Claude Desktop.
 
@@ -62,7 +67,8 @@ Pruebas con un diseño ficticio ("Nimbo": login y dashboard).
 ## Roadmap
 
 - **v0 (hecho):** `preview_version` local con diff visual.
-- **v1:** diff del fuente (`*.dc.html` del export "Entire project", ignorando `_runtime/`), toma automática de los exports desde Descargas, y congelar en el ticket (`submit_version`, `verify_version`) por la API del gestor de tickets.
+- **v0.2 (hecho):** toma de exports desde Descargas y `freeze_version` local.
+- **v1:** diff del fuente (`*.dc.html` del export "Entire project", ignorando `_runtime/`) y congelar en el ticket (`submit_version`, `verify_version`) por la API del gestor de tickets.
 - **v2:** repo compartido con el historial de versiones, avisos a desarrollo, varios diseñadores.
 
 ## Desarrollo

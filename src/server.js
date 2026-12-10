@@ -1,16 +1,18 @@
 #!/usr/bin/env node
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { compare } from "./compare.js";
+import { compare, sha256 } from "./compare.js";
 
 const ROOT = process.env.DESIGN_DIFF_DIR || join(homedir(), "DesignDiff");
 const INBOX = join(ROOT, "inbox");
 const VERSIONS = join(ROOT, "versiones"); // ponytail: local stand-in for the Jira ticket until v1
 const DIFFS = join(ROOT, "diffs");
+const DOWNLOADS = process.env.DESIGN_DIFF_DOWNLOADS || join(homedir(), "Downloads");
+const STALE_MS = 60 * 60 * 1000; // ponytail: fixed 1 h "is this the export you meant?" threshold
 
 const pngNames = async (dir) =>
   (await readdir(dir).catch(() => [])).filter((f) => f.toLowerCase().endsWith(".png"));
@@ -27,29 +29,76 @@ async function latestVersion(screen) {
 }
 
 const text = (t) => ({ content: [{ type: "text", text: t }] });
+const fail = (t) => ({ ...text(t), isError: true });
+
+const ago = (ms) =>
+  ms < 60e3 ? "hace segundos" : ms < 3600e3 ? `hace ${Math.round(ms / 60e3)} min` : `hace ${Math.round(ms / 3600e3)} h`;
+
+// The export to review: inbox/<screen>.png if the designer put one there, else the newest
+// Claude Design download for that screen: login.png, login@1x.png, login@2x-3.png, login@1x_1.png…
+async function findExport(screen) {
+  const inboxFile = (await pngNames(INBOX)).find((f) => f.toLowerCase() === `${screen}.png`);
+  if (inboxFile) {
+    const { mtimeMs } = await stat(join(INBOX, inboxFile));
+    return { path: join(INBOX, inboxFile), name: `inbox/${inboxFile}`, mtimeMs };
+  }
+  const re = new RegExp(`^${screen}(@\\d+x)?([-_]\\d+)?\\.png$`, "i");
+  let best = null;
+  for (const f of await pngNames(DOWNLOADS)) {
+    if (!re.test(f)) continue;
+    const { mtimeMs } = await stat(join(DOWNLOADS, f));
+    if (!best || mtimeMs > best.mtimeMs) best = { path: join(DOWNLOADS, f), name: f, mtimeMs };
+  }
+  return best;
+}
+
+async function missingExport(screen) {
+  const seen = [
+    ...(await pngNames(INBOX)).map((f) => `inbox/${f}`),
+    ...(await pngNames(DOWNLOADS)).filter((f) => /@\d+x/i.test(f)),
+  ];
+  return text(
+    `No encontré un export de "${screen}" en ${INBOX} ni en ${DOWNLOADS}. ` +
+      `Exports que sí veo: ${seen.length ? seen.join(", ") : "ninguno"}. ` +
+      `Exportá el PNG del artboard "${screen}" desde Claude Design (Export → PNG).`,
+  );
+}
+
+function sourceLine(exp) {
+  const age = Date.now() - exp.mtimeMs;
+  const line = `Export: ${exp.name} (${ago(age)}).`;
+  return age > STALE_MS
+    ? `${line}\n⚠️ Este export tiene más de una hora: confirmá con el diseñador que sea el que quiere revisar.`
+    : line;
+}
 
 async function previewVersion(screen) {
-  const inboxFiles = await pngNames(INBOX);
-  const candidateFile = inboxFiles.find((f) => f.toLowerCase() === `${screen.toLowerCase()}.png`);
-  if (!candidateFile) {
-    const list = inboxFiles.length ? inboxFiles.join(", ") : "ninguno";
-    return text(`No encontré ${screen}.png en ${INBOX}. Exports disponibles: ${list}. Exportá el PNG con el nombre de la pantalla.`);
-  }
+  const exp = await findExport(screen);
+  if (!exp) return missingExport(screen);
+  const candidate = await readFile(exp.path);
+  const hash = sha256(candidate);
   const latest = await latestVersion(screen);
   if (!latest) {
-    return text(`"${screen}" no tiene versiones enviadas: es la primera versión, no hay contra qué comparar.`);
+    return text(
+      [
+        sourceLine(exp),
+        `"${screen}" no tiene versiones congeladas: es la primera, no hay contra qué comparar.`,
+        `Hash del export: ${hash}`,
+        "Para congelarla como v1: freeze_version con este hash y una nota con el pedido.",
+      ].join("\n"),
+    );
   }
 
   const started = Date.now();
-  const r = compare(await readFile(join(VERSIONS, latest.file)), await readFile(join(INBOX, candidateFile)));
+  const r = compare(await readFile(join(VERSIONS, latest.file)), candidate);
   const ms = Date.now() - started;
 
-  const lines = [`Comparé ${candidateFile} contra ${latest.file} (v${latest.n}) en ${ms} ms.`];
+  const lines = [sourceLine(exp), `Comparé contra ${latest.file} (v${latest.n}) en ${ms} ms.`];
   if (r.sizeMismatch) {
     lines.push(`⚠️ Tamaños distintos: v${latest.n} ${r.sizes.baseline.join("×")} vs nuevo ${r.sizes.candidate.join("×")}. Comparé solo el área común.`);
   }
   if (r.changedPixels === 0) {
-    lines.push(r.sizeMismatch ? "El área común no tiene cambios." : "Sin cambios: el export es idéntico a la última versión enviada.");
+    lines.push(r.sizeMismatch ? "El área común no tiene cambios." : `Sin cambios: el export es idéntico a v${latest.n}. No hay nada nuevo para congelar.`);
     return text(lines.join("\n"));
   }
 
@@ -59,8 +108,9 @@ async function previewVersion(screen) {
   lines.push(
     `Cambió el ${r.changedPct.toFixed(2)}% de la pantalla (${r.changedPixels} píxeles). En rojo, las zonas cambiadas.`,
     `Diff guardado en ${diffPath}.`,
-    `Hash del export nuevo: ${r.hash}`,
+    `Hash del export: ${hash}`,
     "Revisá con el diseñador que cada zona marcada sea un cambio pedido.",
+    `Si está bien, congelalo como v${latest.n + 1}: freeze_version con este hash y una nota con el pedido.`,
   );
   return {
     content: [
@@ -71,22 +121,58 @@ async function previewVersion(screen) {
   };
 }
 
-const server = new McpServer({ name: "design-diff-mcp", version: "0.1.0" });
+async function freezeVersion(screen, hash, note) {
+  const exp = await findExport(screen);
+  if (!exp) return missingExport(screen);
+  const candidate = await readFile(exp.path);
+  const actual = sha256(candidate);
+  if (actual !== hash) {
+    return fail(`El export de "${screen}" cambió desde la revisión (${exp.name} tiene otro hash). No congelé nada: volvé a revisarlo con preview_version.`);
+  }
+  const latest = await latestVersion(screen);
+  if (latest && sha256(await readFile(join(VERSIONS, latest.file))) === actual) {
+    return fail(`Este export es idéntico a v${latest.n}. No congelé nada.`);
+  }
+  const n = (latest?.n ?? 0) + 1;
+  const file = `${screen}-v${n}.png`;
+  await mkdir(VERSIONS, { recursive: true });
+  await writeFile(join(VERSIONS, file), candidate, { flag: "wx" }); // wx: never overwrite a frozen version
+  const record = { pantalla: screen, version: n, archivo: file, hash: actual, nota: note, export: exp.name, congelado: new Date().toISOString() };
+  await appendFile(join(VERSIONS, "registro.jsonl"), JSON.stringify(record) + "\n");
+  return text([`Congelé ${screen} v${n}: versiones/${file}.`, `Origen: ${exp.name}.`, `Hash: ${actual}`, `Nota: ${note}`].join("\n"));
+}
+
+const pantalla = z
+  .string()
+  .regex(/^[\w-]+$/, "Solo letras, números, guiones y guiones bajos")
+  .describe("Nombre de la pantalla, igual al nombre del artboard en Claude Design, p. ej. 'login'");
+
+const server = new McpServer({ name: "design-diff-mcp", version: "0.2.0" });
 
 server.registerTool(
   "preview_version",
   {
     title: "Revisar cambios de una pantalla",
     description:
-      "Compara el último export PNG de una pantalla (inbox/<pantalla>.png) contra su última versión enviada y muestra las zonas cambiadas. No toca exports ni versiones; solo guarda la imagen del diff en diffs/. Usala cuando el diseñador pida revisar o comparar un cambio.",
+      "Compara el último export PNG de una pantalla contra su última versión congelada y muestra las zonas cambiadas. Toma el export de inbox/<pantalla>.png o, si no está, el más reciente de Descargas (login@1x.png, login@2x-3.png…). Devuelve el hash que pide freeze_version. No toca exports ni versiones; solo guarda la imagen del diff en diffs/. Usala cuando el diseñador pida revisar o comparar un cambio.",
+    inputSchema: { pantalla },
+  },
+  async ({ pantalla }) => previewVersion(pantalla.toLowerCase()), // one name per screen: "Login" and "login" share files
+);
+
+server.registerTool(
+  "freeze_version",
+  {
+    title: "Congelar una versión revisada",
+    description:
+      "Congela el export ya revisado como la siguiente versión (versiones/<pantalla>-vN.png) y lo anota en versiones/registro.jsonl con su hash y la nota. Nunca sobrescribe una versión. Pide el hash que devolvió preview_version: si el export cambió desde la revisión, no congela. Usala solo cuando el diseñador confirme que quiere enviar esta versión.",
     inputSchema: {
-      pantalla: z
-        .string()
-        .regex(/^[\w-]+$/, "Solo letras, números, guiones y guiones bajos")
-        .describe("Nombre de la pantalla, igual al nombre del PNG sin extensión, p. ej. 'login'"),
+      pantalla,
+      hash: z.string().regex(/^[0-9a-f]{64}$/, "El hash SHA-256 que devolvió preview_version").describe("Hash del export que devolvió preview_version"),
+      nota: z.string().min(3).describe("Qué se pidió en esta versión, con las palabras del diseñador. Sirve para revisar el diff contra el pedido."),
     },
   },
-  async ({ pantalla }) => previewVersion(pantalla),
+  async ({ pantalla, hash, nota }) => freezeVersion(pantalla.toLowerCase(), hash, nota),
 );
 
 await server.connect(new StdioServerTransport());
