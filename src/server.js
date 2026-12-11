@@ -123,6 +123,18 @@ function sourceLine(exp) {
     : line;
 }
 
+// The ticket a local version was submitted to, from registro.jsonl, if any.
+async function ticketOf(screen, n) {
+  const log = await readFile(join(VERSIONS, "registro.jsonl"), "utf8").catch(() => "");
+  for (const line of log.split("\n").reverse()) {
+    try {
+      const e = JSON.parse(line);
+      if (e.pantalla === screen && e.version === n && e.ticket) return e.ticket;
+    } catch {}
+  }
+  return null;
+}
+
 async function previewVersion(screen) {
   const exp = await findExport(screen);
   if (!exp) return missingExport(screen);
@@ -148,6 +160,8 @@ async function previewVersion(screen) {
   const oldSource = await readFile(join(VERSIONS, `${screen}-v${latest.n}.dc.html`), "utf8").catch(() => null);
 
   const lines = [sourceLine(exp), note, `Comparé contra ${latest.file} (v${latest.n}) en ${ms} ms.`];
+  const sentTo = await ticketOf(screen, latest.n);
+  if (sentTo) lines.push(`Ojo: comparé contra la copia local de v${latest.n}, no contra Jira. Para confirmar qué hay en ${sentTo}, usá verify_version.`);
   if (source != null && oldSource != null) {
     lines.push(
       "",
@@ -338,7 +352,7 @@ const pantalla = z
   .regex(/^[\w-]+$/, "Solo letras, números, guiones y guiones bajos")
   .describe("Nombre de la pantalla, igual al nombre del artboard en Claude Design, p. ej. 'login'");
 
-const server = new McpServer({ name: "design-diff-mcp", version: "0.4.1" });
+const server = new McpServer({ name: "design-diff-mcp", version: "0.4.2" });
 
 server.registerTool(
   "preview_version",

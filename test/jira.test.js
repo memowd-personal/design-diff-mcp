@@ -97,6 +97,7 @@ test("submit_version attaches, comments, moves to review, then freezes; verify_v
     assert.equal(await readFile(join(root, "versiones", "login-v1.png")).then((b) => b.length), png().length);
 
     assert.match(txt(await call("verify_version", { pantalla: "login", ticket: "KAN-4" })), /idéntico a la v1 del ticket/);
+    assert.match(txt(await call("preview_version", { pantalla: "login" })), /no contra Jira\. Para confirmar qué hay en KAN-4, usá verify_version/);
 
     // The designer edits after sending: verify catches it with the source lines.
     await writeFile(join(downloads, "login@1x-2.png"), png(4));
