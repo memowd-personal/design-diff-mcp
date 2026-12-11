@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { PNG } from "pngjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { makeZip } from "./zip.js";
 
 const white = (w, h) => {
   const img = new PNG({ width: w, height: h });
@@ -33,7 +34,7 @@ test("designer flow over MCP: downloads → preview → freeze → preview", asy
   const preview = (pantalla) => client.callTool({ name: "preview_version", arguments: { pantalla } });
   const freeze = (pantalla, hash, nota = "pedido de prueba") => client.callTool({ name: "freeze_version", arguments: { pantalla, hash, nota } });
   const txt = (r) => r.content[0].text;
-  const hashOf = (r) => txt(r).match(/Hash del export: ([0-9a-f]{64})/)[1];
+  const hashOf = (r) => txt(r).match(/Hash de la revisión: ([0-9a-f]{64})/)[1];
 
   try {
     assert.match(txt(await preview("login")), /No encontré un export de "login"/);
@@ -65,7 +66,7 @@ test("designer flow over MCP: downloads → preview → freeze → preview", asy
     await writeFile(join(downloads, "login@1x-3.png"), withBlackRows(4));
     const changed = await preview("login");
     assert.match(txt(changed), /Comparé contra login-v1\.png/);
-    assert.match(txt(changed), /Cambió el 10\.00%/);
+    assert.match(txt(changed), /Visual: cambió el 10\.00%/);
     assert.equal(changed.content[1].type, "image");
     assert.match(txt(await freeze("login", hashOf(changed), "botón más llamativo")), /Congelé login v2/);
     const log = (await readFile(join(root, "versiones", "registro.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
@@ -85,6 +86,55 @@ test("designer flow over MCP: downloads → preview → freeze → preview", asy
     assert.match(fromInbox, /contra login-v2\.png/);
 
     assert.equal((await preview("../secreto")).isError, true);
+  } finally {
+    await client.close();
+  }
+});
+
+test("source diff: the project zip grounds what changed, and freezes with the PNG", async () => {
+  const root = await mkdtemp(join(tmpdir(), "design-diff-"));
+  const downloads = join(root, "Downloads");
+  await mkdir(downloads);
+  const client = new Client({ name: "test", version: "0" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: ["src/server.js"],
+      env: { ...process.env, DESIGN_DIFF_DIR: root, DESIGN_DIFF_DOWNLOADS: downloads },
+    }),
+  );
+  const preview = () => client.callTool({ name: "preview_version", arguments: { pantalla: "login" } });
+  const freeze = (hash, nota) => client.callTool({ name: "freeze_version", arguments: { pantalla: "login", hash, nota } });
+  const txt = (r) => r.content[0].text;
+  const hashOf = (r) => txt(r).match(/Hash de la revisión: ([0-9a-f]{64})/)[1];
+  const canvas = JSON.stringify({ artboards: [{ file: "login.dc.html", title: "login" }] });
+  const project = (body) => makeZip({ "canvas.json": canvas, "login.dc.html": body, "_runtime/x.js": String(Math.random()) }, { deflate: true });
+
+  try {
+    await writeFile(join(downloads, "login@1x.png"), white(40, 40));
+    await writeFile(join(downloads, "Nimbo-project.zip"), project("<h1>Hola</h1>\n<button>Entrar</button>"));
+    const first = await preview();
+    assert.match(txt(first), /Proyecto: Nimbo-project\.zip/);
+    assert.match(txt(await freeze(hashOf(first), "inicial")), /y su fuente login-v1\.dc\.html/);
+    assert.equal(await readFile(join(root, "versiones", "login-v1.dc.html"), "utf8"), "<h1>Hola</h1>\n<button>Entrar</button>");
+
+    // Only the source changed (e.g. an aria-label): pixels identical, still a change to review.
+    await writeFile(join(downloads, "Nimbo-project-2.zip"), project("<h1>Hola</h1>\n<a>SSO</a>\n<button>Entrar</button>"));
+    const r = await preview();
+    assert.match(txt(r), /Fuente: 1 línea agregada y 0 quitadas respecto de v1/);
+    assert.match(txt(r), /\+ 2: <a>SSO<\/a>/);
+    assert.match(txt(r), /El fuente es la evidencia/);
+    assert.match(txt(r), /Visual: sin cambios en píxeles/);
+
+    // The zip changing after the review invalidates the hash.
+    await writeFile(join(downloads, "Nimbo-project-3.zip"), project("<h1>Otra cosa</h1>"));
+    assert.equal((await freeze(hashOf(r), "SSO")).isError, true);
+
+    const again = await preview();
+    assert.match(txt(await freeze(hashOf(again), "otra cosa")), /Congelé login v2/);
+    const log = (await readFile(join(root, "versiones", "registro.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
+    assert.equal(log[1].fuente, "login-v2.dc.html");
+    assert.match(log[1].hash_fuente, /^[0-9a-f]{64}$/);
   } finally {
     await client.close();
   }

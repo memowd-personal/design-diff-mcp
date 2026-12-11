@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "design-diff-mcp",
   "display_name": "Design Diff: versiones de Claude Design",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Compara cada export de Claude Design contra su última versión enviada y resalta las zonas cambiadas.",
   "author": {
     "name": "memowd-personal"
@@ -20,11 +20,11 @@
   "tools": [
     {
       "name": "preview_version",
-      "description": "Compara el último export de una pantalla (de inbox/ o Descargas) contra su última versión congelada y muestra las zonas cambiadas"
+      "description": "Compara el último export de una pantalla contra su última versión congelada: diff del fuente (.dc.html del proyecto) y diff visual del PNG"
     },
     {
       "name": "freeze_version",
-      "description": "Congela el export revisado como la siguiente versión, con su hash y la nota del pedido"
+      "description": "Congela el export revisado (PNG y fuente) como la siguiente versión, con su hash y la nota del pedido"
     }
   ]
 }
