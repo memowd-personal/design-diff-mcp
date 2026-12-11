@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "design-diff-mcp",
   "display_name": "Design Diff: versiones de Claude Design",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Compara cada export de Claude Design contra su última versión enviada y resalta las zonas cambiadas.",
   "author": {
     "name": "memowd-personal"
@@ -14,7 +14,12 @@
       "command": "node",
       "args": [
         "${__dirname}/src/server.js"
-      ]
+      ],
+      "env": {
+        "JIRA_URL": "${user_config.jira_url}",
+        "JIRA_EMAIL": "${user_config.jira_email}",
+        "JIRA_TOKEN": "${user_config.jira_token}"
+      }
     }
   },
   "tools": [
@@ -25,6 +30,35 @@
     {
       "name": "freeze_version",
       "description": "Congela el export revisado (PNG y fuente) como la siguiente versión, con su hash y la nota del pedido"
+    },
+    {
+      "name": "submit_version",
+      "description": "Envía el export revisado a un ticket de Jira: adjunta PNG, fuente y diff, comenta el pedido con hashes y lo pasa a revisión"
+    },
+    {
+      "name": "verify_version",
+      "description": "Verifica si el diseño actual sigue idéntico a la última versión adjunta en un ticket de Jira"
     }
-  ]
+  ],
+  "user_config": {
+    "jira_url": {
+      "type": "string",
+      "title": "Sitio de Jira",
+      "description": "URL de tu Jira Cloud, p. ej. https://tuempresa.atlassian.net",
+      "required": false
+    },
+    "jira_email": {
+      "type": "string",
+      "title": "Email de Jira",
+      "description": "El email de la cuenta de Atlassian dueña del API token",
+      "required": false
+    },
+    "jira_token": {
+      "type": "string",
+      "title": "API token de Jira",
+      "description": "Generalo en id.atlassian.com → Security → API tokens",
+      "sensitive": true,
+      "required": false
+    }
+  }
 }

@@ -15,6 +15,13 @@ El diseñador exporta desde Claude Design el PNG del artboard y el proyecto comp
 1. **"Revisá el login"** → `preview_version(pantalla)` toma el export más reciente de esa pantalla en Descargas (`login@1x.png`, `login@2x-3.png`, `login@1x_1.png`…) y el zip del proyecto más reciente, y los compara contra la última versión congelada. Responde con el **diff del fuente** (las líneas del `.dc.html` del artboard que cambiaron) y el **diff visual** (porcentaje e imagen con las zonas en rojo), más el hash de la revisión. El fuente es la evidencia: el visual también marca desplazamientos y diferencias de render entre apps, y sin el fuente Claude llega a inventar explicaciones para esas marcas. Avisa si el export tiene más de una hora, si el PNG y el zip se exportaron con más de 10 minutos de diferencia, o si los tamaños no coinciden.
 2. **"Mandalo, pedí X"** → `freeze_version(pantalla, hash, nota)` congela ese mismo PNG y su fuente como la versión siguiente, con la nota del pedido. Exige el hash de la revisión: si el PNG o el zip cambiaron desde entonces, no congela. Nunca sobrescribe una versión y rechaza un export idéntico al anterior.
 
+3. **"Mandalo a KAN-4"** → `submit_version(pantalla, ticket, hash, nota)` hace lo mismo que congelar, pero primero en Jira: adjunta al ticket el PNG, el `.dc.html` y el diff visual contra la versión anterior, comenta el pedido con los hashes SHA-256 y el diff del fuente, y mueve el ticket a "En revisión". Si Jira falla, no congela nada.
+4. **"¿El login sigue siendo el aprobado?"** → `verify_version(pantalla, ticket)` baja la última versión adjunta en el ticket y la compara con el export actual. Detecta si alguien editó el diseño después de enviarlo.
+
+### Jira
+
+En Claude Desktop, la configuración de la extensión pide el sitio (`https://tuempresa.atlassian.net`), el email y un API token (id.atlassian.com → Security → API tokens). El token se guarda como dato sensible. Para desarrollo local también se lee `~/.design-diff-jira` con líneas `JIRA_URL=`, `JIRA_EMAIL=` y `JIRA_TOKEN=`. El estado de revisión es "En revisión" por defecto; se cambia con `JIRA_REVIEW_STATUS`.
+
 El nombre de pantalla se valida (`^[\w-]+$`) para que el modelo no pueda salir de la carpeta.
 
 ```
@@ -70,7 +77,8 @@ Pruebas con un diseño ficticio ("Nimbo": login y dashboard).
 - **v0 (hecho):** `preview_version` local con diff visual.
 - **v0.2 (hecho):** toma de exports desde Descargas y `freeze_version` local.
 - **v0.3 (hecho):** diff del fuente (`*.dc.html` del export "Entire project", ignorando `_runtime/`), con un lector de zip y un diff de líneas sobre la stdlib de Node.
-- **v1:** congelar en el ticket (`submit_version`, `verify_version`) por la API del gestor de tickets.
+- **v0.4 (hecho):** `submit_version` y `verify_version` sobre Jira Cloud REST v3, con `fetch` nativo. Probado contra un sitio real de Jira Cloud y con un Jira simulado en los tests.
+- **Próximo:** probarlo con un diseñador real; varias pantallas por envío.
 - **v2:** repo compartido con el historial de versiones, avisos a desarrollo, varios diseñadores.
 
 ## Desarrollo

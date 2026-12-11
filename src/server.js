@@ -7,6 +7,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { compare, sha256 } from "./compare.js";
 import { lineDiff, screenSource } from "./source.js";
+import { attach, comment, download, getIssue, jiraConfig, moveToReview } from "./jira.js";
 
 const ROOT = process.env.DESIGN_DIFF_DIR || join(homedir(), "DesignDiff");
 const INBOX = join(ROOT, "inbox");
@@ -136,7 +137,7 @@ async function previewVersion(screen) {
         note,
         `"${screen}" no tiene versiones congeladas: es la primera, no hay contra qué comparar.`,
         `Hash de la revisión: ${hash}`,
-        "Para congelarla como v1: freeze_version con este hash y una nota con el pedido.",
+        "Para enviarla como v1: submit_version con este hash, el ticket de Jira y una nota con el pedido (o freeze_version para congelarla solo localmente).",
       ].join("\n"),
     );
   }
@@ -181,51 +182,155 @@ async function previewVersion(screen) {
   lines.push(
     `Hash de la revisión: ${hash}`,
     "Revisá con el diseñador que cada cambio corresponda a lo pedido.",
-    `Si está bien, congelalo como v${latest.n + 1}: freeze_version con este hash y una nota con el pedido.`,
+    `Si está bien, envialo como v${latest.n + 1}: submit_version con este hash, el ticket de Jira y una nota con el pedido (o freeze_version para congelarlo solo localmente).`,
   );
   return { content: [{ type: "text", text: lines.join("\n") }, ...content] };
 }
 
-async function freezeVersion(screen, hash, note) {
+// Checks that the export still matches the review and is new. Returns what to freeze, or a fail().
+async function prepareFreeze(screen, hash) {
   const exp = await findExport(screen);
-  if (!exp) return missingExport(screen);
-  const candidate = await readFile(exp.path);
+  if (!exp) return { error: await missingExport(screen) };
+  const png = await readFile(exp.path);
   const { source } = await findSource(screen, exp);
-  if (reviewHash(candidate, source) !== hash) {
-    return fail(`El export de "${screen}" (PNG o proyecto) cambió desde la revisión. No congelé nada: volvé a revisarlo con preview_version.`);
+  if (reviewHash(png, source) !== hash) {
+    return { error: fail(`El export de "${screen}" (PNG o proyecto) cambió desde la revisión. No congelé nada: volvé a revisarlo con preview_version.`) };
   }
   const latest = await latestVersion(screen);
+  let oldSource = null;
   if (latest) {
-    const samePng = sha256(await readFile(join(VERSIONS, latest.file))) === sha256(candidate);
-    const oldSource = await readFile(join(VERSIONS, `${screen}-v${latest.n}.dc.html`), "utf8").catch(() => null);
-    if (samePng && (source == null || source === oldSource)) return fail(`Este export es idéntico a v${latest.n}. No congelé nada.`);
+    oldSource = await readFile(join(VERSIONS, `${screen}-v${latest.n}.dc.html`), "utf8").catch(() => null);
+    const samePng = sha256(await readFile(join(VERSIONS, latest.file))) === sha256(png);
+    if (samePng && (source == null || source === oldSource)) return { error: fail(`Este export es idéntico a v${latest.n}. No congelé nada.`) };
   }
   const n = (latest?.n ?? 0) + 1;
-  const file = `${screen}-v${n}.png`;
+  return { exp, png, source, oldSource, latest, n, file: `${screen}-v${n}.png`, sourceFile: source != null ? `${screen}-v${n}.dc.html` : null };
+}
+
+async function writeFreeze(screen, f, note, extra = {}) {
   await mkdir(VERSIONS, { recursive: true });
   // wx: never overwrite a frozen version
-  await writeFile(join(VERSIONS, file), candidate, { flag: "wx" });
-  if (source != null) await writeFile(join(VERSIONS, `${screen}-v${n}.dc.html`), source, { flag: "wx" });
+  await writeFile(join(VERSIONS, f.file), f.png, { flag: "wx" });
+  if (f.sourceFile) await writeFile(join(VERSIONS, f.sourceFile), f.source, { flag: "wx" });
   const record = {
     pantalla: screen,
-    version: n,
-    archivo: file,
-    fuente: source != null ? `${screen}-v${n}.dc.html` : null,
-    hash_png: sha256(candidate),
-    hash_fuente: source != null ? sha256(source) : null,
+    version: f.n,
+    archivo: f.file,
+    fuente: f.sourceFile,
+    hash_png: sha256(f.png),
+    hash_fuente: f.source != null ? sha256(f.source) : null,
     nota: note,
-    export: exp.name,
+    export: f.exp.name,
+    ...extra,
     congelado: new Date().toISOString(),
   };
   await appendFile(join(VERSIONS, "registro.jsonl"), JSON.stringify(record) + "\n");
+  return record;
+}
+
+async function freezeVersion(screen, hash, note) {
+  const f = await prepareFreeze(screen, hash);
+  if (f.error) return f.error;
+  const record = await writeFreeze(screen, f, note);
   return text(
     [
-      `Congelé ${screen} v${n}: versiones/${file}${source != null ? ` y su fuente ${record.fuente}` : " (sin fuente: no había export del proyecto)"}.`,
-      `Origen: ${exp.name}.`,
+      `Congelé ${screen} v${f.n}: versiones/${f.file}${f.sourceFile ? ` y su fuente ${f.sourceFile}` : " (sin fuente: no había export del proyecto)"}.`,
+      `Origen: ${f.exp.name}.`,
       `Hash del PNG: ${record.hash_png}`,
       `Nota: ${note}`,
     ].join("\n"),
   );
+}
+
+const noJira = () =>
+  fail("Jira no está configurado. Cargá la URL del sitio, el email y el API token en la configuración de la extensión Design Diff en Claude Desktop.");
+
+// Jira first, local freeze last: if Jira fails, nothing is frozen and the designer can retry.
+async function submitVersion(screen, ticket, hash, note) {
+  const cfg = jiraConfig();
+  if (!cfg) return noJira();
+  const f = await prepareFreeze(screen, hash);
+  if (f.error) return f.error;
+  try {
+    const issue = await getIssue(cfg, ticket);
+    const files = [{ name: f.file, data: f.png, type: "image/png" }];
+    if (f.sourceFile) files.push({ name: f.sourceFile, data: Buffer.from(f.source), type: "text/html" });
+    if (f.latest) {
+      const r = compare(await readFile(join(VERSIONS, f.latest.file)), f.png);
+      if (r.changedPixels > 0) files.push({ name: `${screen}-v${f.n}-diff-vs-v${f.latest.n}.png`, data: r.diffPng, type: "image/png" });
+    }
+    const uploaded = await attach(cfg, ticket, files);
+    const diff = f.source != null && f.oldSource != null ? lineDiff(f.oldSource, f.source).map((c) => `${c.type} ${c.line}: ${c.text.trim()}`).join("\n") : null;
+    await comment(
+      cfg,
+      ticket,
+      [
+        `Design Diff: ${screen} v${f.n} enviada a revisión.`,
+        `Pedido: ${note}`,
+        `Adjuntos: ${files.map((x) => x.name).join(", ")}.`,
+        `SHA-256 del PNG: ${sha256(f.png)}`,
+        ...(f.source != null ? [`SHA-256 del fuente: ${sha256(f.source)}`] : []),
+        ...(diff ? [`Cambios en el fuente respecto de v${f.latest.n}:`] : []),
+      ],
+      diff ? diff.slice(0, MAX_DIFF_CHARS) : null,
+    );
+    const status = await moveToReview(cfg, ticket);
+    await writeFreeze(screen, f, note, { ticket, adjuntos: uploaded.map((a) => a.id) });
+    return text(
+      [
+        `Envié ${screen} v${f.n} a ${ticket} (${issue.fields.summary}).`,
+        `Adjunté: ${files.map((x) => x.name).join(", ")}, y comenté el pedido con los hashes.`,
+        status ? `El ticket pasó a "${status}".` : `No encontré una transición a "${cfg.reviewStatus}": el ticket quedó en "${issue.fields.status.name}".`,
+        `También quedó congelada localmente en versiones/${f.file}.`,
+        `${cfg.url}/browse/${ticket}`,
+      ].join("\n"),
+    );
+  } catch (e) {
+    return fail(`No pude enviar a ${ticket}: ${e.status === 404 ? "el ticket no existe o no tengo acceso" : e.message}. No congelé nada.`);
+  }
+}
+
+// Is the live design still the version in the ticket? Compares the current export against the
+// highest <screen>-vN attachments.
+async function verifyVersion(screen, ticket) {
+  const cfg = jiraConfig();
+  if (!cfg) return noJira();
+  let issue;
+  try {
+    issue = await getIssue(cfg, ticket);
+  } catch (e) {
+    return fail(`No pude leer ${ticket}: ${e.status === 404 ? "el ticket no existe o no tengo acceso" : e.message}.`);
+  }
+  const re = new RegExp(`^${screen}-v(\\d+)\\.png$`, "i");
+  const pngs = issue.fields.attachment.filter((a) => re.test(a.filename));
+  if (!pngs.length) return text(`${ticket} no tiene versiones adjuntas de "${screen}".`);
+  const att = pngs.reduce((a, b) => (Number(b.filename.match(re)[1]) > Number(a.filename.match(re)[1]) ? b : a));
+  const n = Number(att.filename.match(re)[1]);
+  const srcAtt = issue.fields.attachment.find((a) => a.filename.toLowerCase() === `${screen}-v${n}.dc.html`);
+
+  const exp = await findExport(screen);
+  if (!exp) return missingExport(screen);
+  const png = await readFile(exp.path);
+  const { source, note } = await findSource(screen, exp);
+  const ticketPng = await download(cfg, att);
+  const ticketSource = srcAtt ? (await download(cfg, srcAtt)).toString("utf8") : null;
+
+  const lines = [`${ticket} (${issue.fields.status.name}) tiene ${screen} v${n}, adjuntada el ${att.created.slice(0, 10)}.`, sourceLine(exp), note];
+  const r = compare(ticketPng, png);
+  const sameSource = source == null || ticketSource == null || source === ticketSource;
+  if (r.changedPixels === 0 && !r.sizeMismatch && sameSource) {
+    lines.push(`✅ El diseño actual es idéntico a la v${n} del ticket.`);
+    return text(lines.join("\n"));
+  }
+  lines.push(`⚠️ El diseño actual NO coincide con la v${n} del ticket.`);
+  if (source != null && ticketSource != null) lines.push("", sourceDiffText(ticketSource, source, n), "");
+  const content = [];
+  if (r.changedPixels > 0) {
+    lines.push(`Visual: cambió el ${r.changedPct.toFixed(2)}% de la pantalla. El fuente es la evidencia; el visual también marca desplazamientos y ruido de render.`);
+    content.push({ type: "image", data: r.diffPng.toString("base64"), mimeType: "image/png" });
+  }
+  lines.push("Si el cambio es intencional, es una versión nueva: revisala con preview_version y enviala con submit_version.");
+  return { content: [{ type: "text", text: lines.join("\n") }, ...content] };
 }
 
 const pantalla = z
@@ -233,7 +338,7 @@ const pantalla = z
   .regex(/^[\w-]+$/, "Solo letras, números, guiones y guiones bajos")
   .describe("Nombre de la pantalla, igual al nombre del artboard en Claude Design, p. ej. 'login'");
 
-const server = new McpServer({ name: "design-diff-mcp", version: "0.3.0" });
+const server = new McpServer({ name: "design-diff-mcp", version: "0.4.0" });
 
 server.registerTool(
   "preview_version",
@@ -259,6 +364,40 @@ server.registerTool(
     },
   },
   async ({ pantalla, hash, nota }) => freezeVersion(pantalla.toLowerCase(), hash, nota),
+);
+
+const ticket = z
+  .string()
+  .regex(/^[A-Za-z][A-Za-z0-9_]*-\d+$/, "Clave de ticket de Jira, p. ej. KAN-4")
+  .transform((t) => t.toUpperCase())
+  .describe("Clave del ticket de Jira, p. ej. 'KAN-4'");
+
+server.registerTool(
+  "submit_version",
+  {
+    title: "Enviar una versión revisada a Jira",
+    description:
+      "Envía a revisión el export ya revisado: adjunta al ticket de Jira el PNG, su fuente (.dc.html) y el diff visual contra la versión anterior, comenta el pedido con los hashes SHA-256, mueve el ticket a 'En revisión' y congela la versión localmente. Pide el hash que devolvió preview_version: si el export cambió desde la revisión, no envía. Si Jira falla, no congela nada. Usala solo cuando el diseñador confirme que quiere enviar esta versión a un ticket; si no nombra un ticket, preguntale cuál.",
+    inputSchema: {
+      pantalla,
+      ticket,
+      hash: z.string().regex(/^[0-9a-f]{64}$/, "El hash SHA-256 que devolvió preview_version").describe("Hash de la revisión que devolvió preview_version"),
+      nota: z.string().min(3).describe("Qué se pidió en esta versión, con las palabras del diseñador. Va en el comentario del ticket."),
+    },
+  },
+  async ({ pantalla, ticket, hash, nota }) => submitVersion(pantalla.toLowerCase(), ticket, hash, nota),
+);
+
+server.registerTool(
+  "verify_version",
+  {
+    title: "Verificar que el diseño sigue siendo el del ticket",
+    description:
+      "Compara el export actual de una pantalla contra la última versión adjunta en el ticket de Jira (fuente y PNG). Responde si el diseño vivo sigue idéntico a lo que se envió o aprobó, y si no, qué cambió. No modifica nada. Usala cuando alguien pregunte si un diseño cambió desde que se aprobó, o antes de implementar.",
+    inputSchema: { pantalla, ticket },
+    annotations: { readOnlyHint: true },
+  },
+  async ({ pantalla, ticket }) => verifyVersion(pantalla.toLowerCase(), ticket),
 );
 
 await server.connect(new StdioServerTransport());
