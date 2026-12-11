@@ -1,6 +1,6 @@
 {
   "name": "design-diff-mcp",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "MCP local que compara cada export de Claude Design contra su última versión enviada",
   "main": "src/server.js",
   "scripts": {

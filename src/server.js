@@ -338,14 +338,14 @@ const pantalla = z
   .regex(/^[\w-]+$/, "Solo letras, números, guiones y guiones bajos")
   .describe("Nombre de la pantalla, igual al nombre del artboard en Claude Design, p. ej. 'login'");
 
-const server = new McpServer({ name: "design-diff-mcp", version: "0.4.0" });
+const server = new McpServer({ name: "design-diff-mcp", version: "0.4.1" });
 
 server.registerTool(
   "preview_version",
   {
     title: "Revisar cambios de una pantalla",
     description:
-      "Compara el último export de una pantalla contra su última versión congelada. Devuelve el diff del fuente (líneas del .dc.html que cambiaron, tomadas del zip 'Entire project') y el diff visual del PNG con las zonas en rojo. El fuente es la evidencia de qué cambió; el visual también marca desplazamientos y ruido de render. Toma los exports de inbox/ o, si no están, los más recientes de Descargas (login@1x.png, login@2x-3.png, …-project.zip). Devuelve el hash que pide freeze_version. No toca exports ni versiones; solo guarda la imagen del diff en diffs/. Usala cuando el diseñador pida revisar o comparar un cambio.",
+      "Compara el último export de una pantalla contra su última versión congelada. Devuelve el diff del fuente (líneas del .dc.html que cambiaron, tomadas del zip 'Entire project') y el diff visual del PNG con las zonas en rojo. El fuente es la evidencia de qué cambió; el visual también marca desplazamientos y ruido de render. Toma los exports de inbox/ o, si no están, los más recientes de Descargas (login@1x.png, login@2x-3.png, …-project.zip). Devuelve el hash que pide freeze_version. No toca exports ni versiones; solo guarda la imagen del diff en diffs/. Usala cuando el diseñador pida revisar o comparar un cambio antes de enviarlo. Compara contra la copia local, no contra Jira: si la pregunta menciona un ticket ('¿sigue siendo el de KAN-5?', '¿cambió desde que se aprobó?'), usá verify_version.",
     inputSchema: { pantalla },
   },
   async ({ pantalla }) => previewVersion(pantalla.toLowerCase()), // one name per screen: "Login" and "login" share files
@@ -393,7 +393,7 @@ server.registerTool(
   {
     title: "Verificar que el diseño sigue siendo el del ticket",
     description:
-      "Compara el export actual de una pantalla contra la última versión adjunta en el ticket de Jira (fuente y PNG). Responde si el diseño vivo sigue idéntico a lo que se envió o aprobó, y si no, qué cambió. No modifica nada. Usala cuando alguien pregunte si un diseño cambió desde que se aprobó, o antes de implementar.",
+      "Compara el export actual de una pantalla contra la última versión adjunta en el ticket de Jira (fuente y PNG). Responde si el diseño vivo sigue idéntico a lo que se envió o aprobó, y si no, qué cambió. No modifica nada. Es la única tool que lee el ticket: usala siempre que la pregunta mencione un ticket o lo enviado o aprobado ('¿el login sigue siendo el de KAN-5?', '¿cambió desde que se aprobó?'), y antes de implementar. preview_version no consulta Jira.",
     inputSchema: { pantalla, ticket },
     annotations: { readOnlyHint: true },
   },
